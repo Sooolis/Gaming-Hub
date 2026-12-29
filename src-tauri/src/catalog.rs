@@ -41,7 +41,20 @@ pub async fn default_cover(
     app: AppHandle,
     names: Vec<String>,
     launch_uri: Option<String>,
+    installation: Option<String>,
 ) -> Result<Option<String>, String> {
+    if let (Some(installation), Some(name)) = (installation.as_deref(), names.first()) {
+        let installation = installation.to_owned();
+        let name = name.clone();
+        let local = tauri::async_runtime::spawn_blocking(move ||
+            crate::artwork::local_artwork(&installation, &name)
+        ).await.map_err(|e| e.to_string())?;
+        if let Some(local) = local {
+            if let Some(path) = crate::artwork::cache_local_artwork(&local, &cover_dir(&app)?) {
+                return Ok(Some(path.to_string_lossy().into_owned()));
+            }
+        }
+    }
     let entries: Vec<Entry> =
         serde_json::from_str(include_str!("../catalog/catalog.json")).map_err(|e| e.to_string())?;
     for name in &names {
@@ -55,10 +68,18 @@ pub async fn default_cover(
             }
         }
     }
-    let Some(id) = launch_uri
+    let id = launch_uri
         .as_deref()
-        .and_then(|uri| uri.strip_prefix("steam://rungameid/"))
-    else {
+        .and_then(|uri| uri.strip_prefix("steam://rungameid/"));
+    let Some(id) = id else {
+        let dir = cover_dir(&app)?;
+        for name in &names {
+            if let Some(path) = crate::artwork::steam_title_cover(name, &dir).await {
+                return Ok(Some(path.to_string_lossy().into_owned()));
+            }
+            // The first candidate is the store's title. Avoid matching folder names online.
+            break;
+        }
         return Ok(None);
     };
     if id.is_empty() || id.len() > 12 || !id.chars().all(|c| c.is_ascii_digit()) {

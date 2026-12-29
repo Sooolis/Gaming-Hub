@@ -254,7 +254,7 @@ fn registry_games(games: &mut Vec<InstalledGame>) {
 #[cfg(not(windows))]
 fn registry_games(_: &mut Vec<InstalledGame>) {}
 
-fn xml_attribute(xml: &str, tag: &[u8], attribute: &[u8]) -> Option<String> {
+pub(crate) fn xml_attribute(xml: &str, tag: &[u8], attribute: &[u8]) -> Option<String> {
     use quick_xml::events::Event;
     let mut reader = quick_xml::Reader::from_str(xml);
     loop {

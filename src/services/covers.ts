@@ -1,7 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
 
-type IgdbGame = { id: number; name: string; cover?: { image_id: string } | null };
-
 function normalize(name: string): string {
   return name.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9]+/g, " ").trim();
@@ -35,25 +33,18 @@ export function gameNameCandidates(path: string): string[] {
   return candidates.slice(0, 5);
 }
 
-export async function findGameCover(names: string[], launchUri?: string | null): Promise<string | null> {
-  const bundled = await invoke<string | null>("default_cover", { names, launchUri: launchUri || null });
-  if (bundled) return bundled;
-  if (!(await invoke<boolean>("has_twitch_credentials"))) return null;
-  for (const name of names) {
-    if (!normalize(name)) continue;
-    const results = await invoke<IgdbGame[]>("search_igdb_games", { name });
-    const query = normalize(name);
-    const ranked = results.map(game => {
-      const title = normalize(game.name);
-      const score = title === query ? 3 :
-        title.startsWith(query + " ") ? 2 :
-        query.startsWith(title + " ") && title.length >= 5 ? 1 : 0;
-      return { game, score };
-    }).sort((a, b) => b.score - a.score);
-    const match = ranked.find(item => item.score >= 2 && item.game.cover?.image_id);
-    if (match?.game.cover) {
-      return await invoke<string>("download_igdb_cover", { imageId: match.game.cover.image_id });
-    }
-  }
-  return null;
+const missing = new Set<string>();
+
+export async function findGameCover(
+  names: string[], launchUri?: string | null, installation?: string | null,
+): Promise<string | null> {
+  const key = JSON.stringify([names, launchUri, installation]);
+  if (missing.has(key)) return null;
+  const image = await invoke<string | null>("default_cover", {
+    names: names.filter(name => !!normalize(name)),
+    launchUri: launchUri || null,
+    installation: installation || null,
+  });
+  if (!image) missing.add(key);
+  return image;
 }

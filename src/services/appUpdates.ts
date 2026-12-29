@@ -1,11 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
-import { getPreferences, savePreferences } from "./preferences";
 
 type UpdateInfo = { current: string; latest: string; available: boolean; releaseUrl: string; downloadUrl?: string | null };
-let defaultRepository = "";
+const repository = () => "https://github.com/Sooolis/Gaming-Hub.git";
 let checking = false;
 let latest: UpdateInfo | null = null;
-const repository = () => getPreferences().updateRepository.trim() || defaultRepository;
 
 async function check(): Promise<UpdateInfo | null> {
   const repo = repository();
@@ -33,8 +31,6 @@ async function openUpdate(status?: HTMLElement) {
 }
 
 export async function initializeUpdates() {
-  try { defaultRepository = await invoke<string>("default_update_repository"); }
-  catch (error) { console.error(error); }
   const version = document.querySelector(".version");
   try {
     const current = await invoke<string>("app_version");
@@ -56,33 +52,27 @@ export function mountUpdateSettings(container: HTMLElement) {
   const section = document.createElement("div");
   section.className = "settings-card";
   section.innerHTML = `<h3>Mises à jour de Gaming Hub</h3>
-    <p>Indique le dépôt public GitHub ou GitLab contenant les versions publiées.</p>
-    <label>Adresse du dépôt <input id="update-repository" type="url" placeholder="https://github.com/proprietaire/depot" /></label>
+    <p>Vérifie les versions publiées de Gaming Hub sur GitHub.</p>
     <div class="settings-actions">
-      <button class="scan-games-btn" id="check-app-update">Enregistrer et vérifier</button>
+      <button class="scan-games-btn" id="check-app-update">Vérifier les mises à jour</button>
       <button class="scan-games-btn" id="download-app-update" hidden>Télécharger la mise à jour</button>
     </div><p class="preference-status" role="status"></p>`;
   container.append(section);
-  const input = section.querySelector<HTMLInputElement>("#update-repository")!;
   const status = section.querySelector<HTMLElement>(".preference-status")!;
   const download = section.querySelector<HTMLButtonElement>("#download-app-update")!;
-  input.value = getPreferences().updateRepository || defaultRepository;
   download.hidden = !latest?.available;
   download.onclick = () => void openUpdate(status);
-  section.querySelector<HTMLButtonElement>("#check-app-update")!.onclick = async () => {
-    const value = input.value.trim();
+  const checkButton = section.querySelector<HTMLButtonElement>("#check-app-update")!;
+  checkButton.onclick = async () => {
     try {
-      if (value) {
-        const url = new URL(value);
-        if (url.protocol !== "https:" || !["github.com", "gitlab.com"].includes(url.hostname)) throw new Error("Adresse GitHub ou GitLab HTTPS requise.");
-      }
-      savePreferences({ ...getPreferences(), updateRepository: value });
+      checkButton.disabled = true;
       status.textContent = "Vérification en cours…";
       download.hidden = true;
       const result = await check();
-      if (!result) { status.textContent = "Configure un dépôt pour vérifier les versions."; return; }
+      if (!result) { status.textContent = "Vérification indisponible."; return; }
       status.textContent = result.available ? `Version ${result.latest} disponible (installée : ${result.current}).` : `Gaming Hub est à jour (${result.current}).`;
       download.hidden = !result.available;
     } catch (error) { status.textContent = String(error); }
+    finally { checkButton.disabled = false; }
   };
 }

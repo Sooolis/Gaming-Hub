@@ -10,6 +10,7 @@ mod playtime;
 mod desktop;
 mod backup;
 mod catalog;
+mod artwork;
 mod updates;
 
 #[tauri::command]

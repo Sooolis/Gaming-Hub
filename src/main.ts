@@ -15,6 +15,7 @@ import { sameGame, mergeDuplicateGames } from "./services/gameIdentity";
 import { showStatistics } from "./services/statistics";
 import { applyPreferences, getPreferences, mountPreferences, mountDesktopSettings, mountBackup } from "./services/preferences";
 import { initializeUpdates, mountUpdateSettings } from "./services/appUpdates";
+import { renderDashboard } from "./services/dashboard";
 import {
   defaultFilters, filterLibrary, gameStore, getCollections, statusLabels,
   editOrganization, showCollections, showRandomGame, type LibraryFilters,
@@ -91,7 +92,7 @@ async function init() {
           <button class="nav-item" data-page="settings">
   ⚙ <span>Paramètres</span>
 </button>
-          <p class="version">GAMING HUB · 0.3.0</p>
+          <p class="version">GAMING HUB · 0.5.0</p>
         </div>
       </aside>
 
@@ -116,6 +117,7 @@ async function init() {
           <div class="welcome-icon">🎮</div>
         </section>
 
+        <section id="dashboard" class="dashboard" aria-label="Accès rapide"></section>
         <section class="games-section">
           <div class="section-heading">
             <h2>Mes jeux</h2>
@@ -206,6 +208,8 @@ async function init() {
   }
 
   const tools = document.querySelector<HTMLElement>("#library-tools")!;
+  const dashboard = document.querySelector<HTMLElement>("#dashboard")!;
+  const welcome = document.querySelector<HTMLElement>(".welcome")!;
   const sortFilter = tools.querySelector<HTMLSelectElement>("#sort-filter")!;
   const statusFilter = tools.querySelector<HTMLSelectElement>("#status-filter")!;
   const storeFilter = tools.querySelector<HTMLSelectElement>("#store-filter")!;
@@ -264,6 +268,8 @@ async function init() {
     if (!grid || !count) return;
 
     const query = search?.value.trim().toLocaleLowerCase() || "";
+    dashboard.hidden = currentPage !== "library" || !!query;
+    if (!dashboard.hidden) renderDashboard(dashboard, games, playTimes, launchAndRecord, renderGames);
     syncFilters();
     const visible = visibleGames();
     tools.querySelector<HTMLButtonElement>("#random-game")!.disabled = !visible.length;
@@ -465,26 +471,36 @@ async function init() {
   window.setInterval(() => void refreshPlayTimes(), 15000);
 
   // Complète aussi les jeux déjà présents, sans remplacer les jaquettes choisies.
+  let fillingCovers = false;
   async function fillMissingCovers() {
+    if (fillingCovers) return;
+    fillingCovers = true;
     try {
-      for (const game of games) {
-        if (game.image) continue;
+      const pending = games.filter(game => !game.image);
+      for (let index = 0; index < pending.length; index += 3) {
+        const batch = pending.slice(index, index + 3);
+        const results = await Promise.all(batch.map(async game => {
         try {
           const candidates = /:\/\//.test(game.path) ? [] : gameNameCandidates(game.path);
-          const image = await findGameCover([...new Set([game.name, ...candidates])], game.launchUri);
-          if (image && !game.image) {
-            game.image = image;
-            await saveGames(games);
-            renderGames();
-          }
+          const image = await findGameCover([...new Set([game.name, ...candidates])], game.launchUri, game.path);
+          return { game, image };
         } catch (error) {
           console.error("Récupération de la jaquette impossible :", game.name, error);
-          break;
+          return { game, image: null };
         }
+        }));
+        let changed = false;
+        for (const { game, image } of results) {
+          if (image && games.includes(game) && !game.image) {
+            game.image = image;
+            changed = true;
+          }
+        }
+        if (changed) { await saveGames(games); renderGames(); }
       }
     } catch (error) {
       console.error("Récupération des jaquettes interrompue :", error);
-    }
+    } finally { fillingCovers = false; }
   }
   let scanning = false;
   async function scanInstalledGames() {
@@ -569,6 +585,8 @@ async function init() {
     button.addEventListener("click", () => {
       const page = button.dataset.page;
       currentPage = page || "library";
+      dashboard.hidden = currentPage !== "library" || !!search?.value.trim();
+      welcome.hidden = currentPage !== "library";
       const section = document.querySelector<HTMLElement>(".games-section");
       if (section && libraryContent) {
         section.replaceChildren(libraryContent);
@@ -602,31 +620,6 @@ async function init() {
     </div>
 
     <div class="settings-card">
-      <h3>Connexion IGDB</h3>
-      <p>Configure tes identifiants Twitch pour rechercher automatiquement les jaquettes de tes jeux.</p>
-
-      <label for="twitch-client-id">Client ID</label>
-      <input id="twitch-client-id" type="text" placeholder="Ton Client ID" />
-
-      <label for="twitch-client-secret">Client Secret</label>
-      <input id="twitch-client-secret" type="password" placeholder="Ton Client Secret" />
-
-      <button id="save-twitch" class="add-game-btn">
-        Enregistrer les identifiants
-      </button>
-
-      <button id="test-igdb" class="add-game-btn">
-  Tester la connexion IGDB
-</button>
-<button id="test-cover" class="add-game-btn">
-  Tester le téléchargement d'une jaquette
-</button>
-<p id="cover-status"></p>
-<p id="igdb-status"></p>
-
-      <p id="twitch-status"></p>
-    </div>
-    <div class="settings-card">
       <h3>Jeux retirés</h3>
       <p>Autorise à nouveau la détection des jeux retirés de la bibliothèque.</p>
       <button id="restore-hidden" class="add-game-btn" type="button">Réautoriser la détection</button>
@@ -645,94 +638,6 @@ async function init() {
           if (status) status.textContent = "Les jeux retirés seront détectés au prochain démarrage.";
         });
 
-        const saveButton =
-          document.querySelector<HTMLButtonElement>("#save-twitch");
-
-        saveButton?.addEventListener("click", async () => {
-          const clientId = document
-            .querySelector<HTMLInputElement>("#twitch-client-id")
-            ?.value.trim();
-          const clientSecret = document
-            .querySelector<HTMLInputElement>("#twitch-client-secret")
-            ?.value.trim();
-          const status =
-            document.querySelector<HTMLParagraphElement>("#twitch-status");
-
-          if (!clientId || !clientSecret) {
-            if (status) status.textContent = "Remplis les deux champs.";
-            return;
-          }
-
-          try {
-            await invoke("save_twitch_credentials", {
-              clientId,
-              clientSecret,
-            });
-
-            if (status)
-              status.textContent = "Identifiants enregistrés avec succès !";
-
-            document.querySelector<HTMLInputElement>(
-              "#twitch-client-secret",
-            )!.value = "";
-            void fillMissingCovers();
-          } catch (error) {
-            console.error(error);
-            if (status) status.textContent = "Erreur lors de l'enregistrement.";
-          }
-        });
-        const testButton =
-          document.querySelector<HTMLButtonElement>("#test-igdb");
-
-        testButton?.addEventListener("click", async () => {
-          const status =
-            document.querySelector<HTMLParagraphElement>("#igdb-status");
-
-          if (status) status.textContent = "Recherche en cours...";
-
-          try {
-            const results = await invoke<unknown[]>("search_igdb_games", {
-              name: "Grand Theft Auto V",
-            });
-
-            console.log("Résultats IGDB :", results);
-
-            if (status) {
-              status.textContent = `Connexion réussie ! ${results.length} résultat(s) trouvé(s).`;
-            }
-          } catch (error) {
-            console.error(error);
-
-            if (status) {
-              status.textContent = `Erreur IGDB : ${error}`;
-            }
-          }
-        });
-
-        const coverButton =
-          document.querySelector<HTMLButtonElement>("#test-cover");
-
-        coverButton?.addEventListener("click", async () => {
-          const status =
-            document.querySelector<HTMLParagraphElement>("#cover-status");
-
-          if (status) status.textContent = "Téléchargement en cours...";
-
-          try {
-            const path = await invoke<string>("download_igdb_cover", {
-              imageId: "co9751",
-            });
-
-            console.log("Jaquette téléchargée :", path);
-
-            if (status)
-              status.textContent = "Jaquette téléchargée avec succès !";
-          } catch (error) {
-            console.error(error);
-
-            if (status) status.textContent = `Erreur : ${error}`;
-          }
-        });
       }
       if (page === "statistics" && section) {
         libraryContent = document.createDocumentFragment();
@@ -796,7 +701,7 @@ async function init() {
       };
 
       try {
-        newGame.image = await findGameCover(candidates);
+        newGame.image = await findGameCover(candidates, null, selectedFile);
       } catch (error) {
         console.error("Erreur de récupération de la jaquette :", error);
       }
