@@ -10,6 +10,7 @@ import {
   type Game,
 } from "./services/games";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { findGameCover, gameNameCandidates } from "./services/covers";
 import { sameGame, mergeDuplicateGames } from "./services/gameIdentity";
 import { showStatistics } from "./services/statistics";
@@ -169,7 +170,12 @@ async function init() {
   let playTimes: Record<string, number> = {};
   let updateIds = new Set<string>();
 
+  let checkingSteamUpdates = false;
+  let lastSteamCheck = 0;
   async function refreshUpdates() {
+    if (checkingSteamUpdates) return;
+    checkingSteamUpdates = true;
+    lastSteamCheck = Date.now();
     try {
       const ids = await invoke<string[]>("get_steam_updates", {
         games: games.map(({ id, path, launchUri }) => ({ id, path, launchUri })),
@@ -196,7 +202,7 @@ async function init() {
       }
     } catch (error) {
       console.error("Vérification des mises à jour indisponible :", error);
-    }
+    } finally { checkingSteamUpdates = false; }
   }
 
   function formatPlayTime(seconds: number): string {
@@ -295,7 +301,7 @@ async function init() {
       <div class="game-cover">
   ${
     game.image
-      ? `<img src="${convertFileSrc(game.image)}" alt="${game.name}" />`
+      ? `<img src="${convertFileSrc(game.image)}" alt="${game.name}" loading="lazy" decoding="async" />`
       : `<div class="game-placeholder">🎮</div>`
   }
 
@@ -336,7 +342,7 @@ async function init() {
       <p>${game.path}</p>
       <span class="game-status-badge">${statusLabels[game.status || "backlog"] || "À jouer"}</span>
       ${updateIds.has(game.id) ? '<span class="update-badge">Mise à jour Steam disponible</span>' : ""}
-      ${playTimes[game.id] ? `<p>Temps de jeu : ${formatPlayTime(playTimes[game.id])}</p>` : ""}
+      <p data-playtime-id="${game.id}" ${playTimes[game.id] ? "" : "hidden"}>${playTimes[game.id] ? `Temps de jeu : ${formatPlayTime(playTimes[game.id])}` : ""}</p>
       ${currentPage === "recent" && game.lastPlayed ? `<p>Dernier lancement : ${new Date(game.lastPlayed).toLocaleString("fr-FR")}</p>` : ""}
       <div class="game-actions">
         <button class="organize-button" data-id="${game.id}" type="button">Organiser</button>
@@ -456,19 +462,36 @@ async function init() {
     };
   }
   renderGames();
+  let refreshingTimes = false;
   async function refreshPlayTimes() {
+    if (refreshingTimes) return;
+    refreshingTimes = true;
     try {
       const next = await getPlayTimes();
       if (JSON.stringify(next) !== JSON.stringify(playTimes)) {
         playTimes = next;
-        renderGames();
+        if (filters.sort === "time") {
+          renderGames();
+        } else {
+          grid?.querySelectorAll<HTMLElement>("[data-playtime-id]").forEach(row => {
+            const seconds = playTimes[row.dataset.playtimeId || ""] || 0;
+            row.hidden = !seconds;
+            row.textContent = seconds ? `Temps de jeu : ${formatPlayTime(seconds)}` : "";
+          });
+          if (!dashboard.hidden) renderDashboard(dashboard, games, playTimes, launchAndRecord, renderGames);
+        }
       }
     } catch (error) {
       console.error("Temps de jeu indisponible :", error);
-    }
+    } finally { refreshingTimes = false; }
   }
+  void listen("playtime-changed", () => {
+    if (!document.hidden) {
+      void refreshPlayTimes();
+      window.dispatchEvent(new Event("playtime-changed"));
+    }
+  }).catch(console.error);
   void refreshPlayTimes();
-  window.setInterval(() => void refreshPlayTimes(), 15000);
 
   // Complète aussi les jeux déjà présents, sans remplacer les jaquettes choisies.
   let fillingCovers = false;
@@ -575,14 +598,27 @@ async function init() {
   document.querySelector("#scan-games")?.addEventListener("click", () => void scanInstalledGames());
   if (getPreferences().autoDiscover) void scanInstalledGames();
   else { void fillMissingCovers(); void refreshUpdates(); }
-  window.setInterval(() => void refreshUpdates(), 15 * 60 * 1000);
+  const steamCheckInterval = 15 * 60 * 1000;
+  const checkSteamIfDue = () => {
+    if (!document.hidden && Date.now() - lastSteamCheck >= steamCheckInterval) void refreshUpdates();
+  };
+  window.setInterval(checkSteamIfDue, steamCheckInterval);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    void refreshPlayTimes();
+    window.dispatchEvent(new Event("playtime-changed"));
+    checkSteamIfDue();
+  });
   window.addEventListener("desktop-settings-changed", () => void refreshUpdates());
 
   const navButtons = document.querySelectorAll<HTMLButtonElement>(".nav-item");
   let libraryContent: DocumentFragment | null = null;
+  let statisticsController: AbortController | null = null;
 
   navButtons.forEach((button) => {
     button.addEventListener("click", () => {
+      statisticsController?.abort();
+      statisticsController = null;
       const page = button.dataset.page;
       currentPage = page || "library";
       dashboard.hidden = currentPage !== "library" || !!search?.value.trim();
@@ -643,7 +679,8 @@ async function init() {
         libraryContent = document.createDocumentFragment();
         while (section.firstChild) libraryContent.append(section.firstChild);
         section.innerHTML = '<div class="section-heading"><h2>Statistiques</h2></div><div id="statistics-panel">Chargement…</div>';
-        void showStatistics(section.querySelector<HTMLElement>("#statistics-panel")!, games);
+        statisticsController = new AbortController();
+        void showStatistics(section.querySelector<HTMLElement>("#statistics-panel")!, games, statisticsController.signal);
       }
       if (page === "collections" && section) {
         libraryContent = document.createDocumentFragment();
@@ -721,7 +758,11 @@ async function init() {
     }
   });
 
-  search?.addEventListener("input", renderGames);
+  let searchTimer: number | undefined;
+  search?.addEventListener("input", () => {
+    window.clearTimeout(searchTimer);
+    searchTimer = window.setTimeout(renderGames, 120);
+  });
 }
 
 init();

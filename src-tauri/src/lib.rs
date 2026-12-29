@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 mod discovery;
 mod platforms;
@@ -136,8 +136,10 @@ fn launch_tracked_game(app: tauri::AppHandle, path: String, game_id: String, ins
     let tracking_path = if path == "riot://launch/teamfight_tactics" {
         discovery::riot_league_game_path().unwrap_or(installation)
     } else { installation };
-    launch_game(app, path)?;
-    playtime::start(file, game_id, tracking_path);
+    launch_game(app.clone(), path)?;
+    playtime::start(file, game_id, tracking_path, move || {
+        let _ = app.emit("playtime-changed", ());
+    });
     Ok(())
 }
 

@@ -28,7 +28,7 @@ function secondsBetween(session: Session, start: number, end: number): number {
   return session.seconds * overlap / span;
 }
 
-export async function showStatistics(container: HTMLElement, games: Game[]) {
+export async function showStatistics(container: HTMLElement, games: Game[], signal: AbortSignal) {
   let period: Period = "week";
   let sessions: Session[];
   try {
@@ -37,7 +37,7 @@ export async function showStatistics(container: HTMLElement, games: Game[]) {
     if (container.isConnected) container.textContent = "Impossible de charger les statistiques.";
     return;
   }
-  if (!container.isConnected) return;
+  if (!container.isConnected || signal.aborted) return;
 
   function draw() {
     const days = period === "week" ? 7 : 30;
@@ -98,11 +98,16 @@ export async function showStatistics(container: HTMLElement, games: Game[]) {
       .map(s => `${names.get(s.gameId) || "Jeu retiré"} · ${new Date(s.startedAt).toLocaleString("fr-FR")} · ${duration(s.seconds)}`));
   }
   draw();
-  const timer = window.setInterval(async () => {
-    if (!container.isConnected) { window.clearInterval(timer); return; }
+  let refreshing = false;
+  let lastRefresh = Date.now();
+  window.addEventListener("playtime-changed", async () => {
+    if (!container.isConnected || document.hidden || refreshing || Date.now() - lastRefresh < 30000) return;
+    refreshing = true;
+    lastRefresh = Date.now();
     try {
       sessions = await invoke<Session[]>("get_play_sessions");
-      if (container.isConnected) draw();
+      if (container.isConnected && !signal.aborted) draw();
     } catch (error) { console.error("Actualisation des statistiques impossible :", error); }
-  }, 30000);
+    finally { refreshing = false; }
+  }, { signal });
 }

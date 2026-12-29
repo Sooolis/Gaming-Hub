@@ -174,7 +174,7 @@ fn process_paths() -> Vec<String> {
     Vec::new()
 }
 
-pub fn start(file: PathBuf, id: String, installation: String) {
+pub fn start(file: PathBuf, id: String, installation: String, on_change: impl Fn() + Send + 'static) {
     if installation.contains("://") {
         return;
     }
@@ -192,6 +192,7 @@ pub fn start(file: PathBuf, id: String, installation: String) {
         let mut missing = 0;
         let mut seen = false;
         let mut session_started = 0;
+        let mut ticks_since_notice = 0;
         loop {
             std::thread::sleep(Duration::from_secs(5));
             let running = process_paths()
@@ -203,11 +204,13 @@ pub fn start(file: PathBuf, id: String, installation: String) {
                 missing = 0;
                 if let Some(last) = previous {
                     add_seconds(
-                        &file,
-                        &id,
-                        session_started,
-                        now.duration_since(last).as_secs().min(10),
+                        &file, &id, session_started, now.duration_since(last).as_secs().min(10),
                     );
+                    ticks_since_notice += 1;
+                    if ticks_since_notice >= 3 {
+                        on_change();
+                        ticks_since_notice = 0;
+                    }
                 } else {
                     session_started = timestamp();
                 }
@@ -220,6 +223,9 @@ pub fn start(file: PathBuf, id: String, installation: String) {
                     break;
                 }
             }
+        }
+        if seen {
+            on_change();
         }
         ACTIVE
             .get_or_init(Default::default)

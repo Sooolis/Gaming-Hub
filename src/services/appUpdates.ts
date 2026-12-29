@@ -38,14 +38,21 @@ export async function initializeUpdates() {
   } catch (error) { console.error(error); }
   const button = document.querySelector<HTMLButtonElement>("#app-update");
   if (button) button.onclick = () => void openUpdate();
+  const interval = 6 * 60 * 60 * 1000;
+  let lastCheck = 0;
   const backgroundCheck = async () => {
     if (checking) return;
     checking = true;
+    lastCheck = Date.now();
     try { await check(); } catch (error) { console.error("Vérification des versions impossible :", error); }
     finally { checking = false; }
   };
   void backgroundCheck();
-  window.setInterval(() => void backgroundCheck(), 6 * 60 * 60 * 1000);
+  const checkIfDue = () => {
+    if (!document.hidden && Date.now() - lastCheck >= interval) void backgroundCheck();
+  };
+  window.setInterval(checkIfDue, interval);
+  document.addEventListener("visibilitychange", checkIfDue);
 }
 
 export function mountUpdateSettings(container: HTMLElement) {
