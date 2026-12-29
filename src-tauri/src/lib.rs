@@ -28,6 +28,12 @@ struct Game {
     favorite: bool,
     last_played: Option<u64>,
     image: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    collection_ids: Vec<String>,
+    #[serde(default)]
+    store: Option<String>,
 }
 
 fn games_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {

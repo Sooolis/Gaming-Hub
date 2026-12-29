@@ -2,6 +2,7 @@ import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { saveGameCover } from "./games";
 import { getHiddenGames, setHiddenGames } from "./hiddenGames";
+import { getCollections, saveCollections } from "./libraryOrganization";
 
 type Theme = "dark" | "light" | "system";
 export type Preferences = {
@@ -153,17 +154,18 @@ export function mountBackup(container: HTMLElement) {
   const status = section.querySelector<HTMLElement>(".preference-status")!;
   section.querySelector<HTMLButtonElement>("#export-backup")!.onclick = async () => {
     try {
-      const saved = await invoke<boolean>("export_backup", { preferences: { appearance: getPreferences(), hidden: getHiddenGames() } });
+      const saved = await invoke<boolean>("export_backup", { preferences: { appearance: getPreferences(), hidden: getHiddenGames(), collections: getCollections() } });
       status.textContent = saved ? "Sauvegarde exportée." : "Export annulé.";
     } catch (error) { status.textContent = String(error); }
   };
   section.querySelector<HTMLButtonElement>("#import-backup")!.onclick = async () => {
     if (!(await confirmRestore())) return;
     try {
-      const result = await invoke<{ appearance?: Preferences; hidden?: ReturnType<typeof getHiddenGames> } | null>("import_backup");
+      const result = await invoke<{ appearance?: Preferences; hidden?: ReturnType<typeof getHiddenGames>; collections?: ReturnType<typeof getCollections> } | null>("import_backup");
       if (!result) { status.textContent = "Restauration annulée."; return; }
       if (result.appearance) savePreferences({ ...defaults, ...result.appearance });
       if (Array.isArray(result.hidden)) setHiddenGames(result.hidden);
+      saveCollections(Array.isArray(result.collections) ? result.collections : []);
       location.reload();
     } catch (error) { status.textContent = String(error); }
   };

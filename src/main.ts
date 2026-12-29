@@ -15,6 +15,10 @@ import { sameGame, mergeDuplicateGames } from "./services/gameIdentity";
 import { showStatistics } from "./services/statistics";
 import { applyPreferences, getPreferences, mountPreferences, mountDesktopSettings, mountBackup } from "./services/preferences";
 import { initializeUpdates, mountUpdateSettings } from "./services/appUpdates";
+import {
+  defaultFilters, filterLibrary, gameStore, getCollections, statusLabels,
+  editOrganization, showCollections, showRandomGame, type LibraryFilters,
+} from "./services/libraryOrganization";
 let games: Game[] = [];
 
 function confirmRemoval(name: string): Promise<boolean> {
@@ -74,6 +78,9 @@ async function init() {
 <button class="nav-item" data-page="favorites">
   ★ <span>Favoris</span>
 </button>
+<button class="nav-item" data-page="collections">
+  ▦ <span>Collections</span>
+</button>
 <button class="nav-item" data-page="statistics">
   ▥ <span>Statistiques</span>
 </button>
@@ -116,6 +123,14 @@ async function init() {
             <button id="scan-games" class="scan-games-btn" type="button">Détecter les jeux</button>
           </div>
           <p id="scan-status" class="scan-status" role="status"></p>
+          <div class="library-tools" id="library-tools">
+            <label>Trier <select id="sort-filter"><option value="name">Nom</option><option value="recent">Dernier lancement</option><option value="time">Temps de jeu</option></select></label>
+            <label>Statut <select id="status-filter"></select></label>
+            <label>Plateforme <select id="store-filter"></select></label>
+            <label>Collection <select id="collection-filter"></select></label>
+            <button id="random-game" class="scan-games-btn" type="button">🎲 Au hasard</button>
+            <button id="reset-filters" class="scan-games-btn" type="button">Effacer les filtres</button>
+          </div>
           <div class="games-grid" id="games-grid">
   ${
     games.length === 0
@@ -148,6 +163,7 @@ async function init() {
   void initializeUpdates();
   matchMedia("(prefers-color-scheme: light)").addEventListener("change", applyPreferences);
   let currentPage = "library";
+  let filters: LibraryFilters = { ...defaultFilters };
   let playTimes: Record<string, number> = {};
   let updateIds = new Set<string>();
 
@@ -189,22 +205,72 @@ async function init() {
     return hours ? `${hours} h ${String(remainder).padStart(2, "0")} min` : `${minutes} min`;
   }
 
-  function renderGames() {
-    if (!grid || !count) return;
+  const tools = document.querySelector<HTMLElement>("#library-tools")!;
+  const sortFilter = tools.querySelector<HTMLSelectElement>("#sort-filter")!;
+  const statusFilter = tools.querySelector<HTMLSelectElement>("#status-filter")!;
+  const storeFilter = tools.querySelector<HTMLSelectElement>("#store-filter")!;
+  const collectionFilter = tools.querySelector<HTMLSelectElement>("#collection-filter")!;
 
+  function syncFilters() {
+    const options = (select: HTMLSelectElement, values: [string, string][], value: string) => {
+      select.replaceChildren(...values.map(([id, name]) => new Option(name, id)));
+      select.value = values.some(([id]) => id === value) ? value : "";
+    };
+    options(statusFilter, [["", "Tous"], ...Object.entries(statusLabels)], filters.status);
+    options(storeFilter, [["", "Toutes"], ...[...new Set(games.map(gameStore))].sort().map(s => [s, s] as [string, string])], filters.store);
+    options(collectionFilter, [["", "Toutes"], ...getCollections().map(c => [c.id, c.name] as [string, string])], filters.collection);
+    if (!storeFilter.value) filters.store = "";
+    if (!collectionFilter.value) filters.collection = "";
+    sortFilter.value = filters.sort;
+  }
+
+  function visibleGames(): Game[] {
     const query = search?.value.trim().toLocaleLowerCase() || "";
-    const visible = games.filter(game =>
+    return filterLibrary(games, filters, playTimes).filter(game =>
       (currentPage !== "favorites" || game.favorite) &&
       (currentPage !== "recent" || game.lastPlayed != null) &&
       game.name.toLocaleLowerCase().includes(query)
     );
-    if (currentPage === "recent") {
-      visible.sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0));
+  }
+
+  async function launchAndRecord(game: Game) {
+    try { await launchGame(game); }
+    catch (error) {
+      console.error("Erreur de lancement :", error);
+      alert(`Impossible de lancer ${game.name} : ${error}`);
+      return;
     }
+    game.lastPlayed = Date.now();
+    try { await saveGames(games); renderGames(); }
+    catch (error) {
+      console.error(error);
+      alert("Le jeu a été lancé, mais la date n’a pas pu être enregistrée.");
+    }
+  }
+
+  sortFilter.onchange = () => { filters.sort = sortFilter.value as LibraryFilters["sort"]; renderGames(); };
+  statusFilter.onchange = () => { filters.status = statusFilter.value; renderGames(); };
+  storeFilter.onchange = () => { filters.store = storeFilter.value; renderGames(); };
+  collectionFilter.onchange = () => { filters.collection = collectionFilter.value; renderGames(); };
+  tools.querySelector<HTMLButtonElement>("#reset-filters")!.onclick = () => {
+    filters = { ...defaultFilters };
+    if (search) search.value = "";
+    renderGames();
+  };
+  tools.querySelector<HTMLButtonElement>("#random-game")!.onclick = () =>
+    showRandomGame(visibleGames(), launchAndRecord);
+
+  function renderGames() {
+    if (!grid || !count) return;
+
+    const query = search?.value.trim().toLocaleLowerCase() || "";
+    syncFilters();
+    const visible = visibleGames();
+    tools.querySelector<HTMLButtonElement>("#random-game")!.disabled = !visible.length;
     count.textContent = `${visible.length} jeu${visible.length > 1 ? "x" : ""}`;
 
     if (visible.length === 0) {
-      const empty = query ? "Aucun jeu trouvé." :
+      const empty = query || filters.status || filters.store || filters.collection ? "Aucun jeu trouvé avec ces filtres." :
         currentPage === "favorites" ? "Aucun favori pour le moment." :
         currentPage === "recent" ? "Aucun jeu lancé depuis Gaming Hub pour le moment." :
         "Ta bibliothèque est vide. Ajoute ton premier jeu !";
@@ -262,10 +328,14 @@ async function init() {
       </div>
 
       <p>${game.path}</p>
+      <span class="game-status-badge">${statusLabels[game.status || "backlog"] || "À jouer"}</span>
       ${updateIds.has(game.id) ? '<span class="update-badge">Mise à jour Steam disponible</span>' : ""}
       ${playTimes[game.id] ? `<p>Temps de jeu : ${formatPlayTime(playTimes[game.id])}</p>` : ""}
       ${currentPage === "recent" && game.lastPlayed ? `<p>Dernier lancement : ${new Date(game.lastPlayed).toLocaleString("fr-FR")}</p>` : ""}
-      <button class="remove-game-button" data-id="${game.id}" type="button">Retirer</button>
+      <div class="game-actions">
+        <button class="organize-button" data-id="${game.id}" type="button">Organiser</button>
+        <button class="remove-game-button" data-id="${game.id}" type="button">Retirer</button>
+      </div>
     </article>
   `,
       )
@@ -276,6 +346,13 @@ async function init() {
       const target = event.target;
 
       if (!(target instanceof Element)) return;
+
+      const organize = target.closest<HTMLButtonElement>(".organize-button");
+      if (organize) {
+        const game = games.find(item => item.id === organize.dataset.id);
+        if (game) editOrganization(game, async () => { await saveGames(games); renderGames(); });
+        return;
+      }
 
       const removeButton = target.closest<HTMLButtonElement>(".remove-game-button");
       if (removeButton) {
@@ -343,21 +420,7 @@ async function init() {
 
         if (!game) return;
 
-        try {
-          await launchGame(game);
-        } catch (error) {
-          console.error("Erreur de lancement :", error);
-          alert(`Impossible de lancer ${game.name} : ${error}`);
-          return;
-        }
-        game.lastPlayed = Date.now();
-        try {
-          await saveGames(games);
-          renderGames();
-        } catch (error) {
-          console.error("Impossible de sauvegarder le dernier lancement :", error);
-          alert("Le jeu a été lancé, mais la date n’a pas pu être enregistrée.");
-        }
+        await launchAndRecord(game);
 
         return;
       }
@@ -446,18 +509,24 @@ async function init() {
             game.launchUri?.toLowerCase() === item.launchUri!.toLowerCase()
           );
           if (existing) {
-            if (existing.path !== item.path || existing.launchUri !== item.launchUri) {
+            if (existing.path !== item.path || existing.launchUri !== item.launchUri || existing.store !== item.store) {
               existing.path = item.path;
               existing.launchUri = item.launchUri;
+              existing.store = item.store;
               updated = true;
             }
             continue;
           }
         }
-        if ([...games, ...additions].some(game => sameGame(game, item))) continue;
+        const duplicate = [...games, ...additions].find(game => sameGame(game, item));
+        if (duplicate) {
+          if (!duplicate.store) { duplicate.store = item.store; updated = true; }
+          continue;
+        }
         additions.push({
           id: crypto.randomUUID(), name: item.name, path: item.path,
           launchUri: item.launchUri ?? null,
+          store: item.store,
           favorite: false, lastPlayed: null, image: null,
         });
       }
@@ -671,7 +740,21 @@ async function init() {
         section.innerHTML = '<div class="section-heading"><h2>Statistiques</h2></div><div id="statistics-panel">Chargement…</div>';
         void showStatistics(section.querySelector<HTMLElement>("#statistics-panel")!, games);
       }
-      if (page !== "settings" && page !== "statistics") {
+      if (page === "collections" && section) {
+        libraryContent = document.createDocumentFragment();
+        while (section.firstChild) libraryContent.append(section.firstChild);
+        section.innerHTML = '<div class="section-heading"><h2>Collections</h2></div><div id="collections-panel"></div>';
+        showCollections(section.querySelector<HTMLElement>("#collections-panel")!, games, () => saveGames(games), id => {
+          filters = { ...defaultFilters, collection: id };
+          if (search) search.value = "";
+          document.querySelector<HTMLButtonElement>('[data-page="library"]')?.click();
+          renderGames();
+        });
+      }
+      if (page === "recent") {
+        filters.sort = "recent";
+      }
+      if (page !== "settings" && page !== "statistics" && page !== "collections") {
         const scanButton = document.querySelector<HTMLElement>("#scan-games");
         const scanStatus = document.querySelector<HTMLElement>("#scan-status");
         if (scanButton) scanButton.hidden = page !== "library";

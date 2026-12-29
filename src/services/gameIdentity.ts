@@ -41,6 +41,9 @@ export function mergeDuplicateGames(input: Game[]): Game[] {
     existing.favorite ||= game.favorite;
     existing.image ||= game.image;
     existing.lastPlayed = Math.max(existing.lastPlayed || 0, game.lastPlayed || 0) || null;
+    existing.collectionIds = [...new Set([...(existing.collectionIds || []), ...(game.collectionIds || [])])];
+    existing.status ||= game.status;
+    existing.store ||= game.store;
     if (!existing.launchUri && game.launchUri) {
       existing.path = game.path;
       existing.launchUri = game.launchUri;

@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { appDataDir, join } from "@tauri-apps/api/path";
 import { copyFile, mkdir } from "@tauri-apps/plugin-fs";
 
+export type GameStatus = "backlog" | "playing" | "completed" | "paused" | "abandoned";
+
 export interface Game {
   id: string;
   name: string;
@@ -10,6 +12,9 @@ export interface Game {
   favorite: boolean;
   lastPlayed: number | null;
   image?: string | null;
+  status?: GameStatus | null;
+  collectionIds?: string[];
+  store?: string | null;
 }
 
 export async function getGames(): Promise<Game[]> {
