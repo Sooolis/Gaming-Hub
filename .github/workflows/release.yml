@@ -1,0 +1,67 @@
+name: Publier Gaming Hub pour Windows
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Récupérer le projet
+        uses: actions/checkout@v7
+
+      - name: Installer Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Préparer Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Vérifier la version
+        run: node scripts/check-release.mjs "$env:GITHUB_REF_NAME"
+
+      - name: Installer les dépendances
+        run: npm ci
+
+      - name: Tester Rust
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Construire l’installateur Windows
+        run: npm run tauri -- build --bundles nsis
+        env:
+          CARGO_INCREMENTAL: "0"
+
+      - name: Publier la release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = $env:GITHUB_REF_NAME
+          $installers = @(Get-ChildItem -LiteralPath 'src-tauri/target/release/bundle/nsis' -Filter '*_x64-setup.exe' -File)
+          if ($installers.Count -ne 1) { throw 'Un installateur x64 unique est attendu.' }
+          $installer = $installers[0].FullName
+          & gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            $assets = @(gh release view $tag --json assets --jq '.assets[].name')
+            if ($LASTEXITCODE -ne 0) { throw 'Lecture de la release impossible.' }
+            if ($assets -notcontains $installers[0].Name) {
+              gh release upload $tag $installer
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          } else {
+            gh release create $tag $installer --verify-tag --title "Gaming Hub $tag" --generate-notes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
